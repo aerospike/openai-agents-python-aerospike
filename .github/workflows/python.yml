@@ -1,0 +1,99 @@
+name: Python
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.10", "3.12", "3.14"]
+    steps:
+      - name: Harden runner
+        uses: step-security/harden-runner@46b06cea07f9e64621fdf066ba77ac6915163d43 # v2.22.3
+        with:
+          egress-policy: audit
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Install tooling
+        run: python -m pip install "uv==0.13.6"
+      - name: Install package
+        run: uv sync --locked --extra dev
+      - name: Lint
+        run: uv run --locked ruff check .
+      - name: Check formatting
+        run: uv run --locked ruff format --check .
+      - name: Type check
+        run: uv run --locked mypy src
+      - name: Unit tests
+        run: uv run --locked pytest -m "not integration"
+      - name: Aerospike integration tests
+        if: matrix.python == '3.12'
+        timeout-minutes: 5
+        env:
+          AEROSPIKE_TEST_HOST: 127.0.0.1
+        run: |
+          # Start asd directly so the image entrypoint does not overwrite the read-only test config.
+          container=$(docker run -d --publish 127.0.0.1::3000 \
+            --ulimit nofile=8192:8192 --entrypoint asd \
+            --mount "type=bind,source=$PWD/tests/aerospike.conf,target=/etc/aerospike/aerospike.conf,readonly" \
+            aerospike/aerospike-server:8.2.0.2@sha256:efc554e47965cc8a27f89398f2316d736e7c28ca9c8abb009b891e905f84f75c \
+            --config-file /etc/aerospike/aerospike.conf --fgdaemon)
+          trap 'docker rm -f "$container" >/dev/null' EXIT
+          if ! published=$(docker port "$container" 3000/tcp); then
+            docker logs "$container" >&2
+            exit 1
+          fi
+          export AEROSPIKE_TEST_PORT="${published##*:}"
+
+          if ! timeout --kill-after=5s 45s uv run --locked python - <<'PY'
+          import os
+          import time
+
+          import aerospike
+
+          config = {
+              "hosts": [(os.environ["AEROSPIKE_TEST_HOST"], int(os.environ["AEROSPIKE_TEST_PORT"]))]
+          }
+          for attempt in range(30):
+              try:
+                  client = aerospike.client(config).connect()
+              except aerospike.exception.AerospikeError:
+                  if attempt == 29:
+                      raise
+                  time.sleep(1)
+              else:
+                  client.close()
+                  break
+          PY
+          then
+            echo "Aerospike did not become ready" >&2
+            docker logs "$container" >&2
+            exit 1
+          fi
+
+          uv run --locked pytest -m integration
+      - name: Minimum supported SDK
+        if: matrix.python == '3.10'
+        run: uv run --isolated --extra dev --with "openai-agents==0.23.1" pytest -m "not integration"
+      - name: Build distributions
+        run: uv build
+      - name: Verify installed wheel import
+        run: >-
+          uv run --no-project --isolated --with ./dist/*.whl
+          python -I -c "from agents_aerospike import AerospikeSession; print(AerospikeSession)"

@@ -9,7 +9,8 @@ name: Release
 #            DEV and TEST.
 #   dev      workflow_dispatch on any branch. Deploys as <pyproject.toml version>.dev<run number>
 #            and creates no release bundle. The dry-run input builds and signs without uploading.
-#   check    pull request touching this workflow or pyproject.toml. Same as dev, always dry run.
+#   check    pull request touching the release build. Builds the dev-version distributions
+#            without JFrog authentication, signing, or uploading.
 
 on:
   push:
@@ -18,6 +19,7 @@ on:
   pull_request:
     paths:
       - .github/workflows/release.yml
+      - .github/scripts/build-release.sh
       - pyproject.toml
   workflow_dispatch:
     inputs:
@@ -28,10 +30,7 @@ on:
         default: false
 
 permissions:
-  id-token: write
   contents: read
-  packages: write
-  attestations: write
 
 jobs:
   version:
@@ -62,8 +61,7 @@ jobs:
           DRY_RUN_INPUT: ${{ inputs.dry-run }}
         run: |
           set -euo pipefail
-          # Until the package lands on main there is nothing to build: a PR check skips instead
-          # of failing. A tag push or a manual run still fails without pyproject.toml.
+          # A PR without pyproject.toml has nothing to build. Tags and manual runs still fail.
           if [ ! -f pyproject.toml ] && [ "$EVENT" = "pull_request" ]; then
             echo "skip=true" >> "$GITHUB_OUTPUT"
             echo "::notice::No pyproject.toml on this branch yet; skipping the dry-run build"
@@ -102,9 +100,41 @@ jobs:
           } >> "$GITHUB_OUTPUT"
           echo "Resolved version ${version} (release: ${is_release}, dry run: ${dry_run})"
 
+  check-build:
+    name: Check Release Build
+    needs: version
+    if: github.event_name == 'pull_request' && needs.version.outputs.skip != 'true'
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@46b06cea07f9e64621fdf066ba77ac6915163d43 # v2.22.3
+        with:
+          egress-policy: audit
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.12"
+
+      - name: Build distributions
+        env:
+          PACKAGE_VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          python -m pip install build
+          bash .github/scripts/build-release.sh
+
   artifacts-cicd:
     needs: version
-    if: needs.version.outputs.skip != 'true'
+    # The shared workflow authenticates to JFrog even in dry-run mode; fork PRs have no OIDC token.
+    if: github.event_name != 'pull_request' && needs.version.outputs.skip != 'true'
+    permissions:
+      contents: read
+      id-token: write
     uses: aerospike/shared-workflows/.github/workflows/reusable_artifacts-cicd.yaml@f7d1ce30b376733a51ea05b99f20646d0e248afc # unreleased main after v5.0.0
     with:
       gh-workflows-ref: f7d1ce30b376733a51ea05b99f20646d0e248afc # must match the @ref above
@@ -113,12 +143,8 @@ jobs:
       version: ${{ needs.version.outputs.version }}
       build-type: ${{ needs.version.outputs.is-release == 'true' && 'release' || 'dev' }}
       gh-artifact-directory: output
-      # The pypi deploy reads the version from the wheel metadata, so it is stamped into
-      # pyproject.toml before building. A release leaves the file unchanged.
-      build-script: >-
-        sed -i -E 's/^version = "[^"]*"$/version = "${{ needs.version.outputs.version }}"/' pyproject.toml &&
-        grep -qx 'version = "${{ needs.version.outputs.version }}"' pyproject.toml &&
-        python -m build && mkdir -p output && mv dist/*.whl dist/*.tar.gz output/
+      build-env: PACKAGE_VERSION=${{ needs.version.outputs.version }}
+      build-script: bash .github/scripts/build-release.sh
       matrix-json: >-
         {"include":[
           {"runs-on":"ubuntu-22.04","distro":"python","arch":"x86_64",
@@ -137,6 +163,9 @@ jobs:
   create-release-bundle:
     needs: [version, artifacts-cicd]
     if: needs.version.outputs.is-release == 'true'
+    permissions:
+      contents: read
+      id-token: write
     uses: aerospike/shared-workflows/.github/workflows/reusable_create-release-bundle.yaml@f7d1ce30b376733a51ea05b99f20646d0e248afc # unreleased main after v5.0.0
     with:
       gh-workflows-ref: f7d1ce30b376733a51ea05b99f20646d0e248afc # must match the @ref above
@@ -148,6 +177,10 @@ jobs:
 
   promote-dev:
     needs: create-release-bundle
+    permissions:
+      attestations: write
+      contents: read
+      id-token: write
     uses: aerospike/shared-workflows/.github/workflows/reusable_promote-release-bundle.yaml@f7d1ce30b376733a51ea05b99f20646d0e248afc # unreleased main after v5.0.0
     with:
       gh-workflows-ref: f7d1ce30b376733a51ea05b99f20646d0e248afc # must match the @ref above
@@ -158,6 +191,10 @@ jobs:
 
   promote-test:
     needs: [create-release-bundle, promote-dev]
+    permissions:
+      attestations: write
+      contents: read
+      id-token: write
     uses: aerospike/shared-workflows/.github/workflows/reusable_promote-release-bundle.yaml@f7d1ce30b376733a51ea05b99f20646d0e248afc # unreleased main after v5.0.0
     with:
       gh-workflows-ref: f7d1ce30b376733a51ea05b99f20646d0e248afc # must match the @ref above

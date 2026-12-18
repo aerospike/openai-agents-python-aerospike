@@ -39,7 +39,8 @@ from typing import Any, TypeVar
 
 import aerospike
 from aerospike import exception as aerospike_exception
-from aerospike_helpers.operations import list_operations
+from aerospike_helpers import expressions as exp
+from aerospike_helpers.operations import expression_operations, list_operations
 from agents import SessionSettings, TResponseInputItem
 
 _T = TypeVar("_T")
@@ -292,6 +293,22 @@ class AerospikeSession:
             raise self._non_list_bin_error() from None
         return bins
 
+    def _mutate_nonempty_list(self, operation: dict[str, Any]) -> dict[str, Any]:
+        # The strict index check rejects an empty list and preserves type errors,
+        # but skips a missing bin. The expression aborts that case before the write.
+        bin_name = self._bin_name
+        exists = exp.Cond(exp.BinExists(bin_name), 1, exp.Unknown()).compile()
+        try:
+            return self._operate_mutation(
+                [
+                    list_operations.list_get_by_index(bin_name, -1, aerospike.LIST_RETURN_NONE),
+                    expression_operations.expression_read(bin_name, exists),
+                    operation,
+                ]
+            )
+        except (aerospike_exception.RecordNotFound, aerospike_exception.OpNotApplicable):
+            return {}
+
     # ------------------------------------------------------------------
     # Session protocol implementation
     # ------------------------------------------------------------------
@@ -364,16 +381,32 @@ class AerospikeSession:
         return items
 
     async def add_items(self, items: list[TResponseInputItem]) -> None:
-        """Append a batch of items and wait for the client call to finish."""
+        """Append a batch of items and wait for the client call to finish.
+
+        Raises:
+            aerospike.exception.RecordTooBig: If the batch would exceed the namespace's
+                maximum record size. No items are appended.
+        """
         self._check_not_closed()
         if not items:
             return
         serialized_items = [await self._serialize_item(item) for item in items]
 
         def _add_items_sync() -> None:
-            self._operate_mutation(
-                [list_operations.list_append_items(self._bin_name, serialized_items)]
-            )
+            try:
+                self._operate_mutation(
+                    [list_operations.list_append_items(self._bin_name, serialized_items)]
+                )
+            except aerospike_exception.RecordTooBig as exc:
+                message = (
+                    "The Aerospike session would exceed the namespace's maximum record size. "
+                    "No items were appended. Reduce the size of the items or trim the session "
+                    f"history before retrying. ({exc.msg})"
+                )
+                # Preserve the native error type, code, and other diagnostic fields.
+                exc.msg = message
+                exc.args = (*exc.args[:1], message, *exc.args[2:])
+                raise
 
         await self._run_client_call(_add_items_sync, mutation=True)
 
@@ -391,24 +424,12 @@ class AerospikeSession:
         def _pop_raw_sync() -> list[Any]:
             # A scalar pop can omit the result bin for both a missing list
             # and a popped null. A range pop distinguishes [] from [None].
-            # The strict index check aborts on an empty list so the range
-            # pop does not refresh TTL when there was nothing to remove.
-            bins = self._operate_mutation(
-                [
-                    list_operations.list_get_by_index(
-                        self._bin_name, -1, aerospike.LIST_RETURN_NONE
-                    ),
-                    list_operations.list_pop_range(self._bin_name, -1, 1),
-                ]
-            )
+            bins = self._mutate_nonempty_list(list_operations.list_pop_range(self._bin_name, -1, 1))
             result: list[Any] = bins.get(self._bin_name, [])
             return result
 
         while True:
-            try:
-                raw_items = await self._run_client_call(_pop_raw_sync, mutation=True)
-            except (aerospike_exception.RecordNotFound, aerospike_exception.OpNotApplicable):
-                return None
+            raw_items = await self._run_client_call(_pop_raw_sync, mutation=True)
             if not raw_items:
                 return None
             item = await self._decode_item(raw_items[0])
@@ -416,15 +437,11 @@ class AerospikeSession:
                 return item
 
     async def clear_session(self) -> None:
-        """Clear the history list without deleting the record."""
+        """Clear the history list without deleting the record or touching an empty session."""
         self._check_not_closed()
 
         def _clear_session_sync() -> None:
-            try:
-                self._operate_mutation([list_operations.list_clear(self._bin_name)])
-            except aerospike_exception.RecordNotFound:
-                # Already empty.
-                pass
+            self._mutate_nonempty_list(list_operations.list_clear(self._bin_name))
 
         await self._run_client_call(_clear_session_sync, mutation=True)
 

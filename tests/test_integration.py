@@ -147,25 +147,23 @@ async def test_corrupt_entries_do_not_hide_history(
     assert await session.pop_item() is None
 
 
-async def test_pop_and_clear_missing_list_bin_leave_other_bins_untouched(
-    make_session: Callable[..., AerospikeSession], client: Any
+@pytest.mark.parametrize("method", ["pop_item", "clear_session"])
+@pytest.mark.parametrize("has_empty_list", [False, True], ids=["missing-bin", "empty-list"])
+async def test_empty_history_mutation_does_not_touch_record(
+    make_session: Callable[..., AerospikeSession], client: Any, method: str, has_empty_list: bool
 ) -> None:
-    session = make_session()
-    bins = {"unrelated": "keep"}
-    client.put(session._key, bins)
-    assert await asyncio.wait_for(session.pop_item(), timeout=5) is None
-    assert client.get(session._key)[2] == bins
-    await session.clear_session()
-    assert client.get(session._key)[2] == bins
+    session = make_session(ttl=120, bin_name="history")
+    bins: dict[str, Any] = {"unrelated": "keep"}
+    if has_empty_list:
+        bins["history"] = []
+    client.put(session._key, bins, {"ttl": 30})
+    _, before, _ = client.get(session._key)
 
+    assert await asyncio.wait_for(getattr(session, method)(), timeout=5) is None
 
-async def test_pop_empty_list_does_not_refresh_ttl(
-    make_session: Callable[..., AerospikeSession], client: Any
-) -> None:
-    session = make_session(ttl=120)
-    client.put(session._key, {"items": []}, {"ttl": 30})
-    assert await session.pop_item() is None
-    _, meta, _ = client.get(session._key)
+    _, meta, stored = client.get(session._key)
+    assert stored == bins
+    assert meta["gen"] == before["gen"]
     assert 0 < meta["ttl"] <= 30
 
 
@@ -330,7 +328,7 @@ async def test_failed_batch_preserves_prior_history(
     _, response = next(iter(config.values()))
     fields = dict(field.split("=", 1) for field in response.split(";") if "=" in field)
     maximum = int(fields["max-record-size"])
-    with pytest.raises(exception.RecordTooBig):
+    with pytest.raises(exception.RecordTooBig, match="maximum record size.*No items were appended"):
         await session.add_items(
             [
                 {"role": "assistant", "content": "must not be partially appended"},

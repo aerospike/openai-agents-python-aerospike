@@ -9,6 +9,8 @@ from typing import Any
 from unittest.mock import patch
 
 import pytest
+from aerospike import OP_EXPR_READ
+from aerospike.exception import RecordTooBig
 from agents import Agent, RunConfig, Runner, SessionSettings, TResponseInputItem
 from agents.testing import ScriptedModel
 
@@ -103,11 +105,15 @@ class FakeAerospikeClient:
         if key not in self._records:
             raise FakeRecordNotFound("record not found")
         record = self._records[key]
+        if bin_name not in record and any(check["op"] == OP_EXPR_READ for check in checks):
+            raise FakeOpNotApplicable("bin not found")
         if bin_name in record:
             values = record[bin_name]
             if not isinstance(values, list):
                 raise FakeBinIncompatibleType("bin is not a list")
             for check in checks:
+                if check["op"] == OP_EXPR_READ:
+                    continue
                 assert check["op"] == "list_get_by_index" and check["bin"] == bin_name
                 if not -len(values) <= check["index"] < len(values):
                     raise FakeOpNotApplicable("list index out of range")
@@ -161,6 +167,7 @@ def fake_aerospike(monkeypatch: pytest.MonkeyPatch) -> None:
             RecordNotFound=FakeRecordNotFound,
             OpNotApplicable=FakeOpNotApplicable,
             BinIncompatibleType=FakeBinIncompatibleType,
+            RecordTooBig=RecordTooBig,
         ),
     )
     monkeypatch.setattr(

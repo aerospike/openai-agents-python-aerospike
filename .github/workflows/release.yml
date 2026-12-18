@@ -41,6 +41,7 @@ jobs:
       version: ${{ steps.v.outputs.version }}
       is-release: ${{ steps.v.outputs.is-release }}
       dry-run: ${{ steps.v.outputs.dry-run }}
+      skip: ${{ steps.v.outputs.skip }}
     steps:
       - name: Harden the runner (Audit all outbound calls)
         uses: step-security/harden-runner@46b06cea07f9e64621fdf066ba77ac6915163d43 # v2.22.3
@@ -61,6 +62,14 @@ jobs:
           DRY_RUN_INPUT: ${{ inputs.dry-run }}
         run: |
           set -euo pipefail
+          # Until the package lands on main there is nothing to build: a PR check skips instead
+          # of failing. A tag push or a manual run still fails without pyproject.toml.
+          if [ ! -f pyproject.toml ] && [ "$EVENT" = "pull_request" ]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "::notice::No pyproject.toml on this branch yet; skipping the dry-run build"
+            exit 0
+          fi
+          echo "skip=false" >> "$GITHUB_OUTPUT"
           project_version="$(python3 -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')"
           # Gated on the event rather than the ref: a dispatch can also be started from a tag in
           # the web UI, and that must stay a dev build.
@@ -95,6 +104,7 @@ jobs:
 
   artifacts-cicd:
     needs: version
+    if: needs.version.outputs.skip != 'true'
     uses: aerospike/shared-workflows/.github/workflows/reusable_artifacts-cicd.yaml@f7d1ce30b376733a51ea05b99f20646d0e248afc # unreleased main after v5.0.0
     with:
       gh-workflows-ref: f7d1ce30b376733a51ea05b99f20646d0e248afc # must match the @ref above

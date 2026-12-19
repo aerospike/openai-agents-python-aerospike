@@ -1,0 +1,13 @@
+openai-agents-aerospike
+
+The Aerospike session implementation and its original unit tests are
+adapted from openai-agents-python, branch feat/aerospike-session,
+commit f950d0c3. The mutation cancellation helper is adapted from
+openai-agents-python's session implementation. Session settings validation
+is adapted from its configuration coercion helpers.
+
+Upstream project: https://github.com/openai/openai-agents-python
+Copyright (c) 2025 OpenAI
+These portions are used under the MIT License; see LICENSE-OpenAI.
+
+Other project material is licensed under Apache-2.0; see LICENSE.

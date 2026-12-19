@@ -40,6 +40,11 @@ node_modules/
 vendor/
 venv/
 env/
+.venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+AERO_VALIDATION.md
 
 # Test coverage
 coverage/

@@ -18,6 +18,19 @@ Thank you for your interest in contributing to this Aerospike project! We welcom
 
 ## Development Setup
 
+Install the standalone package and development tools:
+
+```bash
+uv sync --extra dev
+uv run ruff check .
+uv run ruff format --check .
+uv run mypy src
+uv run pytest
+uv build
+```
+
+The tests do not require the original OpenAI Agents repository. See [README.md](README.md#development) for opt-in real Aerospike tests. Keep integration code under `src/agents_aerospike`; do not add or patch modules under the SDK's `agents` namespace.
+
 ### Repo Tooling
 
 Linting will be run on PRs; you can save yourself some time and annoyance by linting as you write.

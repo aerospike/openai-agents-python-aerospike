@@ -1,0 +1,78 @@
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[project]
+name = "openai-agents-aerospike"
+version = "0.0.1"
+description = "An optional Aerospike session backend for the OpenAI Agents SDK"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "Apache-2.0 AND MIT"
+license-files = ["LICENSE", "LICENSE-OpenAI", "NOTICE"]
+dependencies = [
+    "openai-agents>=0.23.1,<1",
+    "aerospike>=15,<20",
+]
+classifiers = [
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Typing :: Typed",
+]
+
+[project.urls]
+Repository = "https://github.com/aerospike/openai-agents-python-aerospike"
+Issues = "https://github.com/aerospike/openai-agents-python-aerospike/issues"
+
+[project.optional-dependencies]
+dev = [
+    "mypy>=1.17",
+    "pytest>=8",
+    "pytest-asyncio>=0.26",
+    "ruff>=0.14",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/agents_aerospike"]
+
+[tool.hatch.build.targets.sdist]
+include = [
+    "/src",
+    "/tests",
+    "/examples",
+    "/pyproject.toml",
+    "/README.md",
+    "/CONTRIBUTING.md",
+    "/LICENSE",
+    "/LICENSE-OpenAI",
+    "/NOTICE",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
+
+[tool.mypy]
+strict = true
+
+[[tool.mypy.overrides]]
+module = ["aerospike", "aerospike.*", "aerospike_helpers", "aerospike_helpers.*"]
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+markers = ["integration: requires an explicitly configured Aerospike server"]
+
+[tool.uv]
+exclude-newer = "7 days"
+index-strategy = "first-index"
